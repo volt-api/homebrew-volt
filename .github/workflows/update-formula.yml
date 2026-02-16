@@ -1,0 +1,83 @@
+name: Update Formula
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without v prefix)'
+        required: true
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download checksums
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          curl -fsSL "https://github.com/volt-api/volt/releases/download/v${VERSION}/checksums.txt" -o checksums.txt
+          cat checksums.txt
+
+      - name: Parse checksums
+        id: checksums
+        run: |
+          echo "linux_aarch64=$(grep volt-linux-aarch64 checksums.txt | awk '{print $1}')" >> $GITHUB_OUTPUT
+          echo "linux_x86_64=$(grep volt-linux-x86_64 checksums.txt | awk '{print $1}')" >> $GITHUB_OUTPUT
+          echo "macos_aarch64=$(grep volt-macos-aarch64 checksums.txt | awk '{print $1}')" >> $GITHUB_OUTPUT
+          echo "macos_x86_64=$(grep volt-macos-x86_64 checksums.txt | awk '{print $1}')" >> $GITHUB_OUTPUT
+
+      - name: Update formula
+        run: |
+          VERSION="${{ github.event.inputs.version }}"
+          cat > Formula/volt.rb << EOF
+          class Volt < Formula
+            desc "The API client that respects you — offline-first, git-native, single binary"
+            homepage "https://github.com/volt-api/volt"
+            version "${VERSION}"
+            license "MIT"
+
+            on_macos do
+              on_arm do
+                url "https://github.com/volt-api/volt/releases/download/v${VERSION}/volt-macos-aarch64"
+                sha256 "${{ steps.checksums.outputs.macos_aarch64 }}"
+              end
+              on_intel do
+                url "https://github.com/volt-api/volt/releases/download/v${VERSION}/volt-macos-x86_64"
+                sha256 "${{ steps.checksums.outputs.macos_x86_64 }}"
+              end
+            end
+
+            on_linux do
+              on_arm do
+                url "https://github.com/volt-api/volt/releases/download/v${VERSION}/volt-linux-aarch64"
+                sha256 "${{ steps.checksums.outputs.linux_aarch64 }}"
+              end
+              on_intel do
+                url "https://github.com/volt-api/volt/releases/download/v${VERSION}/volt-linux-x86_64"
+                sha256 "${{ steps.checksums.outputs.linux_x86_64 }}"
+              end
+            end
+
+            def install
+              binary = Dir["volt-*"].first || "volt"
+              mv binary, "volt"
+              chmod 0755, "volt"
+              bin.install "volt"
+            end
+
+            test do
+              assert_match "volt", shell_output("#{bin}/volt --version 2>&1", 0)
+            end
+          end
+          EOF
+          # Fix indentation (remove leading spaces from heredoc)
+          sed -i 's/^          //' Formula/volt.rb
+
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/volt.rb
+          git commit -m "Update Volt to v${{ github.event.inputs.version }}"
+          git push
